@@ -4,6 +4,8 @@ declare(strict_types=1);
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 require_once __DIR__ . '/db.php';
 $pdo = pdo();
+require_once __DIR__.'/lib/booking_dispatch.php';
+mmb_install_dispatch($pdo);
 $columns = array_column($pdo->query('SHOW COLUMNS FROM bookings')->fetchAll(), 'Field');
 $definitions = [
  'customer_type'=>'VARCHAR(20) NULL', 'company_name'=>'VARCHAR(200) NULL',

@@ -27,11 +27,7 @@ require_once __DIR__.'/lib/order_quote.php';
 require_once __DIR__.'/lib/booking_costs.php';
 require_once __DIR__.'/lib/booking_invoice.php';
 
-// Mailer ist optional – nur laden, wenn vorhanden
-$HAS_MAILER = is_file(__DIR__ . '/mailer.php');
-if ($HAS_MAILER) {
-  require __DIR__ . '/mailer.php';
-}
+require_once __DIR__.'/lib/booking_dispatch.php';
 
 // Optionaler Admin-Schutz
 if (is_file(__DIR__ . '/auth.php')) {
@@ -276,36 +272,9 @@ try {
   // ===== E-Mail (optional) =====
   $mailInfo = null;
   if ($sendEmail) {
-    if (!$HAS_MAILER) {
-      $mailInfo = ['sent'=>false,'error'=>'mailer.php missing'];
-    } else {
-      $mode = 'updated';
-      $st = strtolower((string)($bk['status'] ?? ''));
-      if (!empty($altBoxIds)) $mode='alternative';
-      elseif (in_array($st,['confirmed','rejected','cancelled'],true)) $mode=$st;
-      $message=mmb_booking_message($bk,$mode,['custom_subject'=>$customSubject,'custom_message'=>$customMsg,'alternatives'=>array_map('boxNameById',$altBoxIds)]);
-      $subject=$message['subject'];$bodyTxt=$message['text'];
-      $toEmail = (string)($bk['customer_email'] ?? '');
-      $toName  = (string)($bk['customer_name'] ?? 'Kunde');
-
-      // Kompatibel zu send_mail() oder sendMail()
-      $sent = false;
-      if (function_exists('send_mail')) {
-        $sent = (bool)send_mail($toEmail, $toName, $subject, $message['html']);
-      } elseif (function_exists('sendMail')) {
-        // falls deine mailer.php sendMail($to, $subject, $body, $toName) nutzt
-        $sent = (bool)sendMail($toEmail, $subject, $bodyTxt, $toName, $message['html']);
-      } else {
-        $mailInfo = ['sent'=>false,'error'=>'no mail function'];
-      }
-
-      if ($mailInfo === null) {
-        $mailInfo = ['sent'=>$sent,'subject'=>$subject];
-        if (!$sent) {
-          $mailInfo['error'] = 'Mailer lieferte false zurück';
-        }
-      }
-    }
+    $st = strtolower((string)($bk['status'] ?? ''));
+    $mode=$altBoxIds?'alternative':(in_array($st,['confirmed','rejected','cancelled'],true)?$st:'updated');
+    $mailInfo=mmb_dispatch($pdo,$bk,$mode,['custom_subject'=>$customSubject,'custom_message'=>$customMsg,'alternatives'=>array_map('boxNameById',$altBoxIds)]);
   }
 
   // Kompakte Antwort

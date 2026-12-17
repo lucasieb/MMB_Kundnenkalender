@@ -1,4 +1,5 @@
 <?php
+if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 require __DIR__ . '/mailer.php';
 
 // <<< HIER eine Adresse eintragen, die du abrufen kannst:

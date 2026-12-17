@@ -64,6 +64,7 @@ function request(string $path, ?array $data = null, bool $json = false, string $
     foreach ($useCookies ? ($http_response_header ?? []) : [] as $header)
         if (preg_match('/^Set-Cookie:\s*([^=]+)=([^;]*)/i', $header, $match)) $cookies[$match[1]] = $match[2];
     preg_match('/\s(\d{3})\s/', $http_response_header[0] ?? '', $status);
+    if (($status[1]??'')==='404' && $body==='') return [404,null];
     $decoded = json_decode((string)$body, true);
     check(is_array($decoded), 'Invalid JSON at ' . $path . ': ' . substr((string)$body, 0, 180));
     return [(int)($status[1] ?? 0), $decoded];
@@ -82,6 +83,10 @@ try {
     check($status === 401, 'Anonymous list must be denied');
     [$status] = request('admin_login.php', ['username'=>'test-admin','password'=>'wrong','csrf_token'=>$state['token']]);
     check($status === 401, 'Wrong password accepted');
+    foreach(['diag_bookings.php','backfill_prices.php','test_mail.php'] as $tool){
+        [$status]=request($tool);
+        check($status===404,'Server-only maintenance script reachable over HTTP: '.$tool);
+    }
     [$status, $login] = request('admin_login.php', ['username'=>'test-admin','password'=>'test-only-password','csrf_token'=>$state['token']]);
     check($status === 200 && $login['ok'] === true, 'Session login failed');
     // A fresh browser that rejects every backend cookie must still retain the
@@ -130,7 +135,7 @@ try {
             'fulfillment_details_json'=>json_encode($details),'pricing_details_json'=>json_encode($pricing)
         ]);
         check($status===200 && $created['ok']===true, $method.': creation failed');
-        check($created['mail']['sent']===false && $created['mail']['error']==='SMTP stub unavailable', 'SMTP failure must not lose booking');
+        check($created['mail']['sent']===false && !str_contains(json_encode($created),'SMTP stub unavailable') && !$created['internal_mail']['sent'], 'SMTP failure must not lose booking');
         $row = $db->query('SELECT * FROM bookings WHERE id='.(int)$created['booking']['id'])->fetch(PDO::FETCH_ASSOC);
         check((float)$row['total_amount']===(float)$total && $row['fulfillment_method']===$method, $method.': total or method changed');
         check(json_decode($row['pricing_details_json'],true)['discount_amount']===40, 'Pricing details lost');
@@ -181,6 +186,11 @@ try {
     check($status===200 && $statusUpdate['ok']===true && $db->query('SELECT status FROM bookings WHERE id=1')->fetchColumn()==='confirmed','Cookie-free status action failed');
     [$status,$calendar]=request('calendar_unavailable.php?box_id=3&from=2027-01-01&to=2027-01-31');
     check($status===200 && $calendar['ok']===true && count($calendar['unavailable']['bookings'])===3,'Public availability failed');
+    [$status,$failed]=request('update_booking_status.php',['booking_id'=>1,'status'=>'confirmed','send_email'=>1],true);
+    check($status===200 && $failed['ok'] && !$failed['mail']['sent'],'Failed confirmation must be distinguished from status');
+    [$status,$list]=request('list_bookings.php');
+    $flagged=array_values(array_filter($list['items'],fn($b)=>(int)$b['id']===1))[0];
+    check(in_array('confirmed',array_column($flagged['mail_events']??[],'kind'),true),'Missing failed status in admin');
     touch($temp.'/mail-success');
     [$status,$created]=request('create_booking.php',$valid);
     check($status===200 && $created['mail']['sent'] && $created['internal_mail']['sent'],'Both mail recipients must be attempted');
@@ -337,6 +347,20 @@ try {
     [$status]=request('update_booking.php',['id'=>$windowId,'fulfillment_details_json'=>['preferred_time'=>'16:00','preferred_time_confirmed'=>true]],true);check($status===200&&!isset(json_decode($readWindow()['fulfillment_details_json'],true)['preferred_time_end']),'Single time did not clear old window');
     [$status]=request('update_booking.php',['id'=>$windowId,'fulfillment_details_json'=>['preferred_time'=>'','preferred_time_end'=>'','preferred_time_confirmed'=>false]],true);check($status===200&&!isset(json_decode($readWindow()['fulfillment_details_json'],true)['preferred_time']),'Cleared time returned');
     check(count(file($temp.'/mail-capture.jsonl'))===$windowMailCount,'Window edits/preview sent mail');
+    [$status]=request('block_days.php',['box_id'=>3,'start_date'=>'2035-04-01','end_date'=>'2035-04-04'],true);
+    check($status===200,'Block dates');
+    [$status]=request('block_days.php',['box_id'=>3,'start_date'=>'2035-04-03','end_date'=>'2035-04-07'],true);
+    [$status,$range]=request('calendar_unavailable.php?box_id=3&from=2035-04-01&to=2035-04-30');
+    check($status===200 && count($range['unavailable']['blocks'])===1 && $range['unavailable']['blocks'][0]['end_date']==='2035-04-07','Overlapping blocks');
+    foreach(['pending'=>'updated','rejected'=>'rejected','cancelled'=>'cancelled','confirmed'=>'confirmed'] as $newStatus=>$kind){
+        [$status,$result]=request('update_booking_status.php',['booking_id'=>$windowId,'status'=>$newStatus,'send_email'=>1],true);
+        check($status===200 && $result['mail']['sent']===true && $readWindow()['status']===$newStatus,'Status delivery failed '.$kind);
+        check($db->query("SELECT kind FROM booking_dispatch WHERE booking_id=".(int)$windowId." AND state='sent' ORDER BY id DESC LIMIT 1")->fetchColumn()===$kind,'Incorrect event type');
+    }
+    [$status,$result]=request('update_booking_status.php',['booking_id'=>$windowId,'alternative_box_ids'=>[1,2],'send_email'=>1],true);
+    check($status===200 && $result['mail']['sent'] && str_contains(file_get_contents($temp.'/mail-capture.jsonl'),'Alternative f'),'Alternative delivery failed');
+    [$status,$deleted]=request('delete_booking.php',['id'=>$windowId],true);
+    check($status===200 && !$readWindow(),'Deletion of local test booking '.json_encode($deleted));
     file_put_contents($temp . '/admin_users.php', "\n// changed credentials\n", FILE_APPEND);
     [$status,$state]=request('admin_login_token.php');
     check($status===200 && $state['authenticated']===false,'Changed credentials must expire existing sessions');

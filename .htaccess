@@ -16,6 +16,9 @@ AddDefaultCharset utf-8
   </IfModule>
 </FilesMatch>
 
+<FilesMatch "\.log$">
+  Require all denied
+</FilesMatch>
 Options -Indexes
 
 <IfModule mod_headers.c>
