@@ -15,11 +15,10 @@ assert_mail(mmb_reminder_kind($r,new DateTimeImmutable('2030-01-04T12:00:00+01:0
 foreach(['pending','cancelled','rejected'] as $status){$n=$r;$n['status']=$status;assert_mail(mmb_reminder_kind($n,new DateTimeImmutable('2030-01-04'))===null,'Unsafe status');}
 $n=$r;$n['customer_name']='TEST Beispiel';assert_mail(mmb_reminder_kind($n,new DateTimeImmutable('2030-01-04'))===null,'Test reminder');$n=$r;$n['email_verified_at']=null;assert_mail(mmb_reminder_kind($n,new DateTimeImmutable('2030-01-04'))===null,'Unverified reminder');
 $missing=false;try{mmb_reminder_service($r,[]);}catch(RuntimeException $e){$missing=true;}assert_mail($missing,'Missing info accepted');
-file_put_contents(__DIR__.'/communication-preview.html',mmb_booking_message($b,'submission')['html']);
+if(getenv('MMB_PREVIEW_HTML')==='1')file_put_contents(__DIR__.'/communication-preview.html',mmb_booking_message($b,'submission')['html']);
 $confirmed=mmb_booking_message($pickup,'confirmed');assert_mail(str_contains($confirmed['text'],'Kreuzstraße 60')&&str_contains($confirmed['text'],'keine Kaution'),'Confirmed service instructions missing');
 $shipMail=mmb_booking_message($ship,'reminder3');assert_mail(str_contains($shipMail['text'],'Rücksendeetiketten')&&!str_contains($shipMail['text'],'Abhol- und Rückgabeadresse:'),'Shipping instructions missing');
-$db=new PDO('sqlite::memory:');$db->setAttribute(PDO::ATTR_ERRMODE,PDO::ERRMODE_EXCEPTION);$db->exec('CREATE TABLE booking_mail_jobs (booking_id INTEGER,event_key TEXT,rental_start TEXT,recipient TEXT,status TEXT,created_at TEXT, UNIQUE(booking_id,event_key,rental_start))');assert_mail(mmb_reminder_claim($db,$r,'reminder7'),'Initial claim');assert_mail(!mmb_reminder_claim($db,$r,'reminder7'),'Duplicate claim');assert_mail(mmb_reminder_claim($db,$r,'reminder3'),'Independent reminder');
-file_put_contents(__DIR__.'/communication-preview.html',mmb_booking_message($b,'submission')['html']);
+$db=new PDO('sqlite::memory:');$db->setAttribute(PDO::ATTR_ERRMODE,PDO::ERRMODE_EXCEPTION);$db->exec('CREATE TABLE booking_mail_jobs (booking_id INTEGER,event_key TEXT,rental_start TEXT,recipient TEXT,status TEXT,created_at TEXT,sent_at TEXT, UNIQUE(booking_id,event_key,rental_start))');assert_mail(mmb_reminder_claim($db,$r,'reminder7'),'Initial claim');assert_mail(!mmb_reminder_claim($db,$r,'reminder7'),'Duplicate claim');assert_mail(mmb_reminder_claim($db,$r,'reminder3'),'Independent reminder');
 echo "PASS: 9 complete responsive templates, XSS escaping, old bookings, addresses, custom text, reminder scheduling and duplicate suppression\n";
 
 $legacyMail=mmb_booking_message(['id'=>900,'customer_name'=>'Test Altbuchung','box_id'=>3,'total_amount'=>124,'fulfillment_method'=>'shipping','fulfillment_price_delta'=>80],'confirmed');
@@ -60,3 +59,8 @@ foreach(['delivery','delivery_setup'] as $method){
  assert_mail(str_contains(mmb_booking_message($timed)['text'],'16:00 Uhr (bestätigt)'),'Confirmed single time missing');
 }
 assert_mail(str_contains(mmb_booking_message($pickup,'confirmed')['text'],'Rückgabe zur vereinbarten Uhrzeit'),'Pickup return instructions lost');
+
+foreach(['shipping','delivery','delivery_setup'] as $method){
+ $facts=mmb_reminder_service(['fulfillment_method'=>$method],mmb_communication_config());
+ assert_mail(!str_contains(implode(' ',$facts),'Barzahlung bei Abholung')&&!str_contains(implode(' ',$facts),'Bei Abholung ist Barzahlung'),'Pickup cash in non-pickup reminder');
+}

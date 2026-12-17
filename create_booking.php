@@ -14,13 +14,10 @@ header('Content-Type: application/json; charset=utf-8');
 require_once __DIR__ . '/lib/booking_customer.php';
 require_once __DIR__ . '/lib/order_quote.php';
 
-$HAS_MAILER = is_file(__DIR__ . '/mailer.php');
-if ($HAS_MAILER) {
-  require_once __DIR__ . '/mailer.php';
-}
+require_once __DIR__.'/lib/booking_dispatch.php';
 
 const DEFAULT_ALLOW_OVERLAP = true;
-const INTERNAL_NOTIFICATION_EMAIL = 'info@mietmichbox.de';
+
 
 /* ------------ Utils ------------ */
 function json_response(array $data, int $status = 200): void {
@@ -464,47 +461,6 @@ function booking_mail_context(array $data): array {
   ];
 }
 
-require_once __DIR__.'/lib/booking_mail.php';
-function build_submission_mail(array $data): array { return mmb_booking_message($data,'submission'); }
-function build_internal_submission_mail(array $data): array { return mmb_booking_message($data,'internal'); }
-
-function send_mail_via_available(string $email, string $name, array $mailData): array {
-  $info = ['sent' => false, 'subject' => $mailData['subject']];
-
-  if (function_exists('send_mail')) {
-    $html = $mailData['html'];
-    $text = $mailData['text'];
-    try {
-      $ref = new ReflectionFunction('send_mail');
-      $paramCount = $ref->getNumberOfParameters();
-    } catch (Throwable $re) {
-      $paramCount = 0;
-    }
-    if ($paramCount >= 5) {
-      $sent = (bool)send_mail($email, $name, $mailData['subject'], $html, $text);
-    } else {
-      $sent = (bool)send_mail($email, $name, $mailData['subject'], $html);
-    }
-  } elseif (function_exists('sendMail')) {
-    $sent = (bool)sendMail($email, $mailData['subject'], $mailData['text'], $name, $mailData['html']);
-    if (!$sent && function_exists('get_last_mail_error')) {
-      $lastError = trim((string)get_last_mail_error());
-      if ($lastError !== '') {
-        $info['error'] = $lastError;
-      }
-    }
-  } else {
-    $info['error'] = 'no mail function';
-    return $info;
-  }
-
-  $info['sent'] = $sent;
-  if (!$sent && !isset($info['error'])) {
-    $info['error'] = 'Mailer lieferte false zurück';
-  }
-  return $info;
-}
-
 /* ------------ DB ------------ */
 function get_pdo(): PDO {
   require_once __DIR__ . '/db.php';        // deine db.php stellt pdo() bereit
@@ -740,57 +696,17 @@ try {
   $newId  = (int)$pdo->lastInsertId();
   $dispId = display_id_from_int($newId);
 
-  $mailInfo = ['sent' => false, 'error' => 'mailer.php missing'];
-  $internalMailInfo = ['sent' => false, 'error' => 'mailer.php missing'];
-  if ($HAS_MAILER) {
-    $payload = [
-      'customer_name'  => $name,
-      'customer_email' => $email,
-      'customer_phone' => $phone,
-      'note'=>$note,
-      'customer_birthdate'=>$customer['customer_birthdate']??null,
-      'company_name'=>$customer['company_name']??'',
-      'customer_type'=>$customer['customer_type'],
-      'billing_address_line1'=>$customer['billing_address_line1'],
-      'billing_postal_code'=>$customer['billing_postal_code'],
-      'billing_city'=>$customer['billing_city'],
-      'verification_url'=>'https://firebrick-squirrel-568721.hostingersite.com/verify_booking_email.php?id='.$newId.'&token='.$verificationToken,
-      'order'          => $order,
-      'box_id'         => $box_id,
-      'start_date'     => $start,
-      'end_date'       => $end,
-      'total_amount'   => $total,
-      'display_id'     => $dispId,
-      'fulfillment_method' => $fulfillmentMethod,
-      'fulfillment_label'  => $fulfillmentLabel,
-      'fulfillment_note'   => $fulfillmentNote,
-      'fulfillment_price_delta' => $fulfillmentPrice,
-      'fulfillment_details' => $fulfillmentDetailsArray,
-      'fulfillment_details_json' => $fulfillmentDetailsJson,
-      'pricing_details' => $pricingDetailsArray,
-      'pricing_details_json' => $pricingDetailsJson,
-      'fulfillment_adds_to_total' => $fulfillment['adds_to_total'],
-    ];
-
-    try {
-      $mailData = build_submission_mail($payload);
-      $mailInfo = send_mail_via_available($email, $name, $mailData);
-    } catch (Throwable $mailEx) {
-      $mailInfo = ['sent' => false, 'error' => $mailEx->getMessage()];
-      error_log('[create_booking][MAIL ERROR customer] ' . $mailEx->getMessage());
+  // Never return a booking error after a successful insert just because SMTP failed.
+  $mailInfo=$internalMailInfo=mmb_dispatch_result(false);
+  try {
+    $saved=mmb_dispatch_row($pdo,$newId);
+    if ($saved) {
+      $mailInfo=mmb_dispatch($pdo,$saved,'submission',[
+        'verification_url'=>'https://firebrick-squirrel-568721.hostingersite.com/verify_booking_email.php?id='.$newId.'&token='.$verificationToken
+      ]);
+      $internalMailInfo=mmb_dispatch($pdo,$saved,'internal');
     }
-
-    try {
-      $internalData = build_internal_submission_mail($payload);
-      $internalMailInfo = send_mail_via_available(INTERNAL_NOTIFICATION_EMAIL, 'MietMichBox Team', $internalData);
-    } catch (Throwable $mailEx) {
-      $internalMailInfo = ['sent' => false, 'error' => $mailEx->getMessage()];
-      error_log('[create_booking][MAIL ERROR internal] ' . $mailEx->getMessage());
-    }
-  }
-
-  $mailStatus=$pdo->prepare('UPDATE bookings SET customer_mail_sent_at=?,internal_mail_sent_at=? WHERE id=?');
-  $mailStatus->execute([$mailInfo['sent']?date('Y-m-d H:i:s'):null,$internalMailInfo['sent']?date('Y-m-d H:i:s'):null,$newId]);
+  } catch (Throwable $e) { error_log("Mail processing unavailable for booking $newId"); }
 
   json_response([
     'ok'=>true,

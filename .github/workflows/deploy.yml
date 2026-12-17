@@ -26,6 +26,8 @@ jobs:
           php tests/orders.php
           php tests/communication.php
           php tests/sent_archive.php
+          php tests/dispatch.php
+          python3 tests/smtp_local.py
           node --test tests/*.test.mjs
       - name: Prepare runtime files and revision marker
         run: |

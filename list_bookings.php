@@ -111,7 +111,10 @@ function collect_method_candidates(?array $details): array {
   return $out;
 }
 
+require_once __DIR__.'/lib/booking_dispatch.php';
+$mailEvents=mmb_latest_dispatch(pdo());
 foreach ($rows as &$row) {
+  $row['mail_events']=$mailEvents[$row['id']]??[];
   $rawFulfillmentJson = null;
   if (array_key_exists('fulfillment_details_json', $row) && is_string($row['fulfillment_details_json'])) {
     $rawFulfillmentJson = $row['fulfillment_details_json'];
@@ -249,4 +252,4 @@ foreach ($rows as &$row) {
 }
 unset($row);
 
-echo json_encode(['ok'=>true,'items'=>$rows]);
+echo json_encode(['ok'=>true,'items'=>$rows,'mail_health'=>mmb_transport_health(pdo())]);

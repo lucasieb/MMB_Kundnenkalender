@@ -131,6 +131,7 @@
 
       async loadBookings(){ try{
         const res=await MMBApi.listBookings();
+        this.state.mailHealth=res.mail_health;
         const items=(res.items||[]).map(r=>{
           const boxId = r.box_id==null?'':String(r.box_id);
           const order=this.safeParseJson(r.order_json);
@@ -164,6 +165,7 @@
             customer_birthdate:r.customer_birthdate||'',
             customer_type:r.customer_type||'private',company_name:r.company_name||'',
             email_verified_at:r.email_verified_at||'',
+            mail_events:Array.isArray(r.mail_events)?r.mail_events:[],
             customer_mail_sent_at:r.customer_mail_sent_at||'',
             internal_mail_sent_at:r.internal_mail_sent_at||'',
             note:r.note ?? '',
@@ -228,6 +230,7 @@
         this.container.innerHTML=`
           <div class="mmb-widget">
             <div class="mmb-admin-heading"><h1>Buchungen</h1><p>In der Liste wischen, für alle Angaben und Aktionen die Details öffnen.</p></div>
+            ${this.mailWarning()}
             ${this.renderFilters(f)}
             <div class="mmb-admin-list-wrap" role="region" aria-label="Buchungen, scrollbar" tabindex="0">${this.renderTable()}</div>
             ${this.renderFooter()}
@@ -289,7 +292,7 @@
         return `
         <tr>
           <td class="cell--id"><span class="badge-id">${displayId(b.id)}</span></td>
-          <td class="cell--customer"><span class="cell--name">${this.escape(b.customer_name)}</span>${emailLine}</td>
+          <td class="cell--customer"><span class="cell--name">${this.escape(b.customer_name)}</span>${emailLine}${this.mailHistory(b,true)}</td>
           <td class="cell--box">${this.renderEquipment(b)}</td>
           <td class="cell--date">${this.renderDateCell(b)}</td>
           <td class="cell--fulfillment"${fulfillmentNoteAttr}>${this.escape(this.formatFulfillmentCell(b))}</td>
@@ -462,8 +465,12 @@
         `;
         const values = await this.openModal({ title:'Buchung bestätigen', html, previewBooking:b, previewMode:'confirmed', confirmText:'Status auf „Bestätigt“ setzen' });
         if(!values) return;
-        await MMBApi.updateBookingStatus({ booking_id: Number(id), status: 'confirmed', send_email: 1, subject: values.subject, message: values.message });
+        const response = await MMBApi.updateBookingStatus({ booking_id: Number(id), status: 'confirmed', send_email: 1, subject: values.subject, message: values.message });
         await this.loadBookings();
+        if (response.mail?.sent !== true) {
+          MMBCore.Utils.showNotification('Buchung bestätigt. E-Mail nicht als gesendet bestätigt. Bitte Versand prüfen.', 'error');
+          return;
+        }
         MMBCore.Utils.showNotification('Buchung wurde bestätigt');
       }
 
@@ -479,8 +486,12 @@
         `;
         const values = await this.openModal({ title:'Buchung ablehnen', html, previewBooking:b, previewMode:'rejected', confirmText:'Als „Abgelehnt“ markieren' });
         if(!values) return;
-        await MMBApi.updateBookingStatus({ booking_id: Number(id), status: 'rejected', send_email: 1, subject: values.subject, message: values.message });
+        const response = await MMBApi.updateBookingStatus({ booking_id: Number(id), status: 'rejected', send_email: 1, subject: values.subject, message: values.message });
         await this.loadBookings();
+        if (response.mail?.sent !== true) {
+          MMBCore.Utils.showNotification('Buchung abgelehnt. E-Mail nicht als gesendet bestätigt. Bitte Versand prüfen.', 'error');
+          return;
+        }
         MMBCore.Utils.showNotification('Buchung wurde abgelehnt');
       }
 
@@ -547,9 +558,9 @@
         await this.loadBookings();
 
         const mailInfo = response?.mail || null;
-        if(mailInfo && mailInfo.sent === false){
-          const err = mailInfo.error ? ` – ${mailInfo.error}` : '';
-          MMBCore.Utils.showNotification('Alternative versendet, aber E-Mail fehlgeschlagen'+err, 'error');
+        if(mailInfo?.sent !== true){
+          const err = mailInfo?.error ? ` – ${mailInfo.error}` : '';
+          MMBCore.Utils.showNotification('Alternative gespeichert, E-Mail fehlgeschlagen'+err, 'error');
         }else{
           MMBCore.Utils.showNotification('Alternative vorgeschlagen (Status: Abgelehnt)');
         }
@@ -903,9 +914,9 @@
           try {
             const response = await MMBApi.updateBookingStatus(emailPayload);
             mailInfo = response && response.mail ? response.mail : null;
-            if(mailInfo && mailInfo.sent === false){
+            if(mailInfo?.sent !== true){
               emailFailed = true;
-              emailError = mailInfo.error ? ` (Fehler: ${mailInfo.error})` : '';
+              emailError = mailInfo?.error ? ` (Fehler: ${mailInfo.error})` : '';
             }
           } catch (err) {
             console.error('updateBookingStatus failed:', err);
@@ -934,6 +945,25 @@
       }
 
       // ---------- Modal & Utils ----------
+      mailWarning(){
+        const h=this.state.mailHealth;
+        if(!h)return '';
+        const warning=h.state==='failed'?'E-Mail-Versand gestört. Bitte SMTP-Zugang und markierte Buchungen prüfen.':
+          h.state==='unavailable'?'Versandprotokoll nicht verfügbar.':
+          h.checked_ts && Date.now()/1000-Number(h.checked_ts)>10*3600?'Die automatische Versandprüfung ist überfällig. Bitte den Zeitplan prüfen.':'';
+        return warning?'<div role="alert" style="padding:.6rem;background:#602216;color:white">'+warning+'</div>':'';
+      }
+      mailHistory(b, warningsOnly=false){
+        const labels={submission:'Eingangsmail',internal:'Team',confirmed:'Bestätigung',rejected:'Absage',cancelled:'Storno',alternative:'Alternative',updated:'Änderung',reminder7:'7-Tage-Erinnerung',reminder3:'3-Tage-Erinnerung'};
+        const states={sent:'vom Mailserver angenommen',review:'bitte prüfen',queued:'erneuter Versuch geplant',sending:'Versand läuft'};
+        const events=(b.mail_events||[]).filter(e=>states[e.state]);
+        if(warningsOnly){
+          const failed=events.filter(e=>e.state==='review'||e.state==='queued');
+          if(!failed.length)return '';
+          return '<strong style="display:block;color:#ffba7c;font-size:.85em">E-Mail prüfen'+(failed.some(e=>e.reason==='auth')?' · SMTP-Anmeldung':'')+'</strong>';
+        }
+        return events.map(e=>'<p class="mmb-detail-note">'+this.escape(labels[e.kind]||'E-Mail')+' · '+this.escape(states[e.state])+(e.reason==='auth'?' · SMTP-Anmeldung fehlgeschlagen':'')+' · '+new Date(Number(e.updated_ts)*1000).toLocaleString('de-DE')+'</p>').join('');
+      }
       mailSubject(booking,mode){
         const title={confirmed:'Deine Buchung ist bestätigt',rejected:'Zu deiner Buchungsanfrage',cancelled:'Deine Buchung wurde storniert',alternative:'Eine Alternative für dein Event'}[mode]||'Deine Buchung wurde aktualisiert';
         return `${title} – Buchung ${displayId(booking.id)}`;
@@ -1196,6 +1226,7 @@
                   <div class="mmb-detail-field"><label>Geburtsdatum (freiwillig)</label><input type="date" name="customer_birthdate" value="${this.escape(booking.customer_birthdate||'')}"></div>
                 </div>
                 <p class="mmb-detail-note">E-Mail-Adresse: ${booking.email_verified_at?'Bestätigt am '+this.escape(this.formatDateTimeLabel(booking.email_verified_at)):'Noch nicht bestätigt / bei Altanfragen nicht erfasst'}. Dies ist keine Identitätsprüfung.</p>
+                ${this.mailHistory(booking)}
                 <p class="mmb-detail-note">Eingangsmail: ${booking.customer_mail_sent_at?'vom Mailserver angenommen':'nicht als versendet erfasst'} · Interne Benachrichtigung: ${booking.internal_mail_sent_at?'vom Mailserver angenommen':'nicht als versendet erfasst'}. Der tatsächliche Posteingang ist damit nicht garantiert.</p>
               </div>
 
@@ -1739,9 +1770,9 @@
               if(sanitized.status){ emailPayload.status = sanitized.status; }
               const response = await MMBApi.updateBookingStatus(emailPayload);
               const mailInfo = response && response.mail ? response.mail : null;
-              if(mailInfo && mailInfo.sent === false){
+              if(mailInfo?.sent !== true){
                 emailFailed = true;
-                emailError = mailInfo.error ? ` (Fehler: ${mailInfo.error})` : '';
+                emailError = mailInfo?.error ? ` (Fehler: ${mailInfo.error})` : '';
               }
             }catch(err){
               console.error('updateBookingStatus failed:', err);

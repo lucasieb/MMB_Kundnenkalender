@@ -10,7 +10,7 @@ use PHPMailer\PHPMailer\Exception;
 use PHPMailer\PHPMailer\PHPMailer;
 
 /** @var array<string,mixed> $MAIL_CONFIG */
-$MAIL_CONFIG = require __DIR__ . '/config.mail.php';
+$GLOBALS['MAIL_CONFIG'] = require __DIR__ . '/config.mail.php';
 /** @var string $LAST_MAIL_ERROR */
 $LAST_MAIL_ERROR = '';
 
@@ -85,9 +85,20 @@ function build_mailer(): PHPMailer
 /**
  * Einfache Kompatibilitätsfunktion für bestehende Aufrufer.
  */
+function mmb_failure_phase(): string {
+    return $GLOBALS['MMB_MAIL_FAILURE'] ?? 'unknown';
+}
+
 function sendMail(string $to, string $subject, string $body, string $toName = '', ?string $html = null): bool
 {
     set_last_mail_error('');
+    $GLOBALS['MMB_MAIL_FAILURE']='setup';
+    static $authFailed=false;
+    if ($authFailed) {
+        $GLOBALS['MMB_MAIL_FAILURE']='auth';
+        set_last_mail_error('SMTP authentication failed');
+        return false;
+    }
 
     try {
         $mailer = build_mailer();
@@ -103,18 +114,27 @@ function sendMail(string $to, string $subject, string $body, string $toName = ''
             $mailer->Body=str_replace($logoUrl,'cid:mmb-brand-logo',$mailer->Body);
         }
         $mailer->AltBody = $body;
-        $mailer->send();
+        // Establish TLS and authenticate before allowing any SMTP envelope or DATA.
+        $GLOBALS['MMB_MAIL_FAILURE']='connect';
+        if (!$mailer->smtpConnect($mailer->SMTPOptions)) return false;
+        $GLOBALS['MMB_MAIL_FAILURE']='unknown';
+        if (!$mailer->send()) return false;
+        $GLOBALS['MMB_MAIL_FAILURE']='';
     } catch (Exception $e) {
+        if (mmb_failure_phase()==='connect' && stripos($e->getMessage(),'authenticate')!==false) {
+            $authFailed=true;
+            $GLOBALS['MMB_MAIL_FAILURE']='auth';
+        }
         $error = $e->getMessage();
         if (isset($mailer) && trim((string)$mailer->ErrorInfo) !== '') {
             $error = $mailer->ErrorInfo;
         }
         set_last_mail_error($error);
-        error_log('Mail error: ' . $error);
+        error_log('Mail error phase=' . mmb_failure_phase());
         return false;
     } catch (Throwable $e) {
         set_last_mail_error($e->getMessage());
-        error_log('Mail setup error: ' . $e->getMessage());
+        error_log('Mail transport error phase=' . mmb_failure_phase());
         return false;
     }
 

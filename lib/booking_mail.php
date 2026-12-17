@@ -73,6 +73,10 @@ function mmb_mail_render(string $title,string $intro,array $sections,array $acti
  $html='<!doctype html><html lang="de"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>'.$esc($title).'</title></head><body style="margin:0;background:#3b3b3b;color:#3b3b3b;font:16px Arial,sans-serif"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#3b3b3b"><tr><td align="center" style="padding:20px 8px"><table role="presentation" width="100%" style="max-width:620px;background:#efefe6" cellspacing="0" cellpadding="0"><tr><td style="padding:20px 24px 12px;border-bottom:3px solid #0ea5e9"><a href="https://www.mietmichbox.de"><img src="https://firebrick-squirrel-568721.hostingersite.com/assets/brand/mietmichbox-logo.png" width="144" height="81" alt="MietMichBox" style="display:block;width:144px;height:81px;border:0"></a></td></tr><tr><td style="padding:24px">'.$content.'</td></tr><tr><td style="padding:22px 24px;background:#3b3b3b;color:#efefe6;border-top:3px solid #0ea5e9;font-size:14px;line-height:1.8">Viele Grüße<br><strong>Dein MietMichBox Team</strong><br><a href="mailto:info@mietmichbox.de" style="color:#efefe6;text-decoration:none;white-space:nowrap">info@mietmichbox.de</a><br><a href="tel:+491742015500" style="color:#efefe6;text-decoration:none;white-space:nowrap">+49 174 2015500</a><br><a href="https://www.mietmichbox.de" style="color:#efefe6">www.mietmichbox.de</a></td></tr></table></td></tr></table></body></html>';
  return ['html'=>$html,'text'=>$text];
 }
+function mmb_payment_for_method(string $payment,string $method): string {
+ return $method==='pickup'?$payment:str_replace(' Bei Abholung ist Barzahlung vor Ort möglich.','',$payment);
+}
+
 function mmb_booking_message(array $b,string $mode='submission',array $options=[]): array {
  $id=(string)($b['display_id']??str_pad((string)((int)($b['id']??0)+100),5,'0',STR_PAD_LEFT));$name=trim((string)($b['customer_name']??''))?:'lieber MietMichBox Gast';
  $copy=[
@@ -94,8 +98,7 @@ function mmb_booking_message(array $b,string $mode='submission',array $options=[
  if($internal)$actions['Buchungsverwaltung öffnen']='https://www.mietmichbox.de/buchungsverwaltung';
  if(in_array($mode,['confirmed','reminder7','reminder3'],true)){
   $config=mmb_communication_config();$method=$b['fulfillment_method']??'pickup';
-  $payment=$config['payment'];
-  if(in_array($method,['delivery','delivery_setup'],true))$payment=str_replace(' Bei Abholung ist Barzahlung vor Ort möglich.','',$payment);
+  $payment=mmb_payment_for_method($config['payment'],$method);
   $service=[$payment,$config['deposit']];
   if($method==='pickup'){$service[]='Abhol- und Rückgabeadresse: '.$config['pickup_address'];$service[]=$config['pickup_return'];}
   elseif($method==='shipping')$service[]=$config['shipping_return'];
